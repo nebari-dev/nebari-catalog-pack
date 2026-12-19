@@ -136,6 +136,7 @@ jobs:
           CATALOG_ARGOCD_NAMESPACE="argocd" \
           CATALOG_ARGOCD_ROOT_APP="nebari-root" \
           CATALOG_DOMAIN="${CATALOG_DOMAIN}" \
+          CATALOG_AUTH_MODE="none" \
           nohup go run ./cmd/catalog > /tmp/catalog.log 2>&1 &
           echo "CATALOG_PID=$!" >> "$GITHUB_ENV"
 

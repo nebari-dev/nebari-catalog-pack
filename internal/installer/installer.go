@@ -6,6 +6,7 @@ package installer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,10 +80,24 @@ func (i *Installer) InstalledStatus(ctx context.Context) map[string]argocd.Statu
 	return m
 }
 
+// ResolveVersion returns the version to install: the requested one when it is
+// a published version of the pack, the latest when none is requested. Any
+// other value is a *gitops.ValidationError.
+func ResolveVersion(p registry.Pack, requested string) (string, error) {
+	if requested == "" {
+		return p.Latest, nil
+	}
+	if slices.Contains(p.Versions, requested) {
+		return requested, nil
+	}
+	return "", &gitops.ValidationError{Field: "version", Value: requested, Reason: "not a published version of " + p.Name}
+}
+
 // buildRequest resolves a pack + version into an InstallRequest.
-func (i *Installer) buildRequest(p registry.Pack, version string) gitops.InstallRequest {
-	if version == "" {
-		version = p.Latest
+func (i *Installer) buildRequest(p registry.Pack, requested string) (gitops.InstallRequest, error) {
+	version, err := ResolveVersion(p, requested)
+	if err != nil {
+		return gitops.InstallRequest{}, err
 	}
 	req := gitops.InstallRequest{
 		PackName:    p.Name,
@@ -105,16 +120,23 @@ func (i *Installer) buildRequest(p registry.Pack, version string) gitops.Install
 		req.GitPath = "."
 		req.GitRevision = orDefault(version, "main")
 	}
-	return req
+	return req, nil
 }
 
 // DefaultValues returns the generated Helm values block for a pack+version,
-// used to prefill the values-override editor.
-func (i *Installer) DefaultValues(p registry.Pack, version string) string {
-	return i.builder.DefaultValues(i.buildRequest(p, version))
+// used to prefill the values-override editor. An unknown version is a
+// *gitops.ValidationError.
+func (i *Installer) DefaultValues(p registry.Pack, version string) (string, error) {
+	req, err := i.buildRequest(p, version)
+	if err != nil {
+		return "", err
+	}
+	return i.builder.DefaultValues(req), nil
 }
 
-// Options are per-request install overrides from the values drawer.
+// Options are per-request install overrides from the values drawer. They are
+// validated when the manifest is built: Namespace must be a DNS-1123 label,
+// SyncWave an integer and Values a YAML mapping.
 type Options struct {
 	// DryRun forces a preview (render only, nothing committed) even when a
 	// writer is configured; OR-ed with the global config dry-run.
@@ -127,9 +149,19 @@ type Options struct {
 	SyncWave  string
 }
 
-// Install resolves, renders, and (unless dry-run) commits + nudges.
+// WouldCommit reports whether an install with opts would write to the GitOps
+// repo, as opposed to only rendering a preview.
+func (i *Installer) WouldCommit(opts Options) bool {
+	return !opts.DryRun && !i.cfg.DryRun && i.writer != nil
+}
+
+// Install resolves, renders, and (unless dry-run) commits + nudges. Invalid
+// input is returned as a *gitops.ValidationError before anything is written.
 func (i *Installer) Install(ctx context.Context, p registry.Pack, version string, opts Options) (*Result, error) {
-	req := i.buildRequest(p, version)
+	req, err := i.buildRequest(p, version)
+	if err != nil {
+		return nil, err
+	}
 	req.ValuesOverride = opts.Values
 	req.NamespaceOverride = opts.Namespace
 	req.SyncWaveOverride = opts.SyncWave
@@ -145,7 +177,7 @@ func (i *Installer) Install(ctx context.Context, p registry.Pack, version string
 		Manifest: manifest,
 	}
 
-	if opts.DryRun || i.cfg.DryRun || i.writer == nil {
+	if !i.WouldCommit(opts) {
 		res.DryRun = true
 		if i.writer == nil {
 			res.Summary = "GitOps repo not configured — preview only."

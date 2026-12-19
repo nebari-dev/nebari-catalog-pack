@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nebari-dev/nebari-catalog-pack/internal/argocd"
+	"github.com/nebari-dev/nebari-catalog-pack/internal/auth"
 	"github.com/nebari-dev/nebari-catalog-pack/internal/config"
 	"github.com/nebari-dev/nebari-catalog-pack/internal/gitops"
 	"github.com/nebari-dev/nebari-catalog-pack/internal/installer"
@@ -69,8 +70,37 @@ func main() {
 		}
 	}
 
+	// Caller checks for the mutating API routes.
+	var authn server.Authenticator
+	switch cfg.Auth.Mode {
+	case config.AuthModeOIDC:
+		v, err := auth.New(context.Background(), auth.Config{
+			Issuer:      cfg.Auth.Issuer,
+			JWKSURL:     cfg.Auth.JWKSURL,
+			ClientID:    cfg.Auth.ClientID,
+			AdminGroups: cfg.Auth.AdminGroups,
+		}, &http.Client{Timeout: 10 * time.Second})
+		if err != nil {
+			log.Error("configure auth", "err", err)
+			os.Exit(1)
+		}
+		authn = v
+		log.Info("installs require an admin token", "issuer", cfg.Auth.Issuer,
+			"clientID", cfg.Auth.ClientID, "adminGroups", auth.NormalizeGroups(cfg.Auth.AdminGroups))
+	case config.AuthModeNone:
+		log.Warn("CATALOG_AUTH_MODE=none: installs are not authenticated; use only for local development")
+	default:
+		if cfg.GitOps.Configured() && !cfg.DryRun {
+			log.Warn("no authentication configured — installs are refused, previews still work (set CATALOG_AUTH_MODE)")
+		}
+	}
+
 	inst := installer.New(cfg, writer, argo)
-	srv := server.New(cfg, reg, enricher, inst, argo, log)
+	srv, err := server.New(cfg, reg, enricher, inst, argo, authn, log)
+	if err != nil {
+		log.Error("build server", "err", err)
+		os.Exit(1)
+	}
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,

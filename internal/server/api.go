@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
+	"github.com/nebari-dev/nebari-catalog-pack/internal/config"
+	"github.com/nebari-dev/nebari-catalog-pack/internal/gitops"
 	"github.com/nebari-dev/nebari-catalog-pack/internal/installer"
 	"github.com/nebari-dev/nebari-catalog-pack/internal/registry"
 )
@@ -102,13 +105,15 @@ func (s *Server) handleAPIPacks(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAPIInstall renders (dry-run) or commits an Application for a pack.
+// Method, Content-Type, origin and caller are checked by s.mutating.
 func (s *Server) handleAPIInstall(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	var req installReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, installResp{Message: "request body too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, installResp{OK: false, Message: "bad request"})
 		return
 	}
@@ -117,6 +122,7 @@ func (s *Server) handleAPIInstall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, installResp{OK: false, Pack: req.Pack, Message: "registry unavailable"})
 		return
 	}
+	// Only packs listed in the catalog can be installed.
 	var pack *registry.Pack
 	for i := range packs {
 		if packs[i].Name == req.Pack {
@@ -129,19 +135,38 @@ func (s *Server) handleAPIInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.inst.Install(r.Context(), *pack, req.Version, installer.Options{
+	opts := installer.Options{
 		DryRun:    req.DryRun,
 		Values:    req.Values,
 		Namespace: req.Namespace,
 		SyncWave:  req.SyncWave,
-	})
+	}
+	if s.cfg.Auth.Mode == config.AuthModeUnset && s.inst.WouldCommit(opts) {
+		writeJSON(w, http.StatusForbidden, installResp{
+			OK:      false,
+			Pack:    req.Pack,
+			Message: "installs are disabled until authentication is configured (CATALOG_AUTH_MODE); previews still work",
+		})
+		return
+	}
+
+	res, err := s.inst.Install(r.Context(), *pack, req.Version, opts)
 	if err != nil {
+		if gitops.IsValidationError(err) {
+			writeJSON(w, http.StatusBadRequest, installResp{OK: false, Pack: req.Pack, Message: err.Error()})
+			return
+		}
 		s.log.Error("install", "pack", req.Pack, "err", err)
 		writeJSON(w, http.StatusInternalServerError, installResp{OK: false, Pack: req.Pack, Message: err.Error()})
 		return
 	}
 	// Bust the installed-state cache so a real install reflects immediately.
 	if !res.DryRun {
+		user := ""
+		if p := principalFrom(r.Context()); p != nil {
+			user = p.Username
+		}
+		s.log.Info("install committed", "pack", res.Pack, "version", res.Version, "file", res.File, "commit", res.CommitHash, "user", user)
 		s.instMu.Lock()
 		s.instCache = nil
 		s.instMu.Unlock()
@@ -174,10 +199,16 @@ func (s *Server) handleAPIValues(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		version := r.URL.Query().Get("version")
+		// The version must be a published one; it is used in a registry path.
+		values, err := s.inst.DefaultValues(packs[i], version)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 		// Prefer the chart's full, commented values.yaml from the registry; fall
 		// back to the catalog's generated contract block when it isn't published
 		// as an OCI chart (or in demo mode).
-		values, source := s.inst.DefaultValues(packs[i], version), "generated"
+		source := "generated"
 		if !s.cfg.Demo {
 			if cv, _ := s.reg.ChartValues(r.Context(), packs[i].Name, version); cv != "" {
 				values, source = cv, "chart"
