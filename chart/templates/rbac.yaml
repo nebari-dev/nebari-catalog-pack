@@ -1,6 +1,6 @@
 {{- if .Values.rbac.create }}
-# The catalog refreshes the ArgoCD root app and reads child Application status,
-# so it needs get/list/watch/patch on Applications in the ArgoCD namespace.
+# The catalog reads Application status in the ArgoCD namespace and annotates
+# the root app to request a refresh. patch is limited to the root app by name.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -11,7 +11,11 @@ metadata:
 rules:
   - apiGroups: ["argoproj.io"]
     resources: ["applications"]
-    verbs: ["get", "list", "watch", "patch"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    resourceNames: [{{ required "catalog.argocd.rootApp is required" .Values.catalog.argocd.rootApp | quote }}]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

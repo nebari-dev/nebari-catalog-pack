@@ -65,3 +65,32 @@ NebariApp service name (defaults to the chart fullname).
 {{- define "nebari-catalog-pack.serviceName" -}}
 {{- default (include "nebari-catalog-pack.fullname" .) .Values.nebariapp.service.name }}
 {{- end }}
+
+{{/*
+Effective auth mode for the mutating API routes: catalog.auth.mode when set,
+otherwise oidc when the NebariApp enforces Keycloak auth, otherwise empty.
+*/}}
+{{- define "nebari-catalog-pack.authMode" -}}
+{{- $mode := .Values.catalog.auth.mode | default "" -}}
+{{- if not (has $mode (list "" "oidc" "none")) -}}
+{{- fail (printf "catalog.auth.mode must be oidc, none or empty, got %q" $mode) -}}
+{{- end -}}
+{{- if $mode -}}
+{{- $mode -}}
+{{- else if and .Values.nebariapp.enabled .Values.nebariapp.auth.enabled -}}
+oidc
+{{- end -}}
+{{- end }}
+
+{{/*
+Secret holding the NebariApp's OIDC client details (client-id, issuer-url).
+*/}}
+{{- define "nebari-catalog-pack.oidcSecretName" -}}
+{{- if .Values.catalog.auth.clientSecretName -}}
+{{- .Values.catalog.auth.clientSecretName -}}
+{{- else if .Values.nebariapp.auth.clientSecretRef -}}
+{{- .Values.nebariapp.auth.clientSecretRef -}}
+{{- else -}}
+{{- printf "%s-oidc-client" (include "nebari-catalog-pack.fullname" .) -}}
+{{- end -}}
+{{- end }}

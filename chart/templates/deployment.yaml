@@ -103,6 +103,41 @@ spec:
               value: {{ .Values.catalog.install.gitTemplate | quote }}
             - name: CATALOG_PREFER_OCI
               value: {{ .Values.catalog.install.preferOCI | quote }}
+            # Caller checks on POST /api/install
+            {{- $authMode := include "nebari-catalog-pack.authMode" . }}
+            - name: CATALOG_AUTH_MODE
+              value: {{ $authMode | quote }}
+            {{- if eq $authMode "oidc" }}
+            {{- if and (not .Values.nebariapp.enabled) (or (not .Values.catalog.auth.issuer) (not .Values.catalog.auth.clientID)) }}
+            {{- fail "catalog.auth.mode=oidc without nebariapp.enabled needs catalog.auth.issuer and catalog.auth.clientID" }}
+            {{- end }}
+            - name: CATALOG_AUTH_ISSUER
+              {{- if .Values.catalog.auth.issuer }}
+              value: {{ .Values.catalog.auth.issuer | quote }}
+              {{- else }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nebari-catalog-pack.oidcSecretName" . }}
+                  key: issuer-url
+              {{- end }}
+            - name: CATALOG_AUTH_CLIENT_ID
+              {{- if .Values.catalog.auth.clientID }}
+              value: {{ .Values.catalog.auth.clientID | quote }}
+              {{- else }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nebari-catalog-pack.oidcSecretName" . }}
+                  key: client-id
+              {{- end }}
+            - name: CATALOG_AUTH_JWKS_URL
+              value: {{ required "catalog.auth.jwksURL is required when auth mode is oidc" .Values.catalog.auth.jwksURL | quote }}
+            - name: CATALOG_AUTH_ADMIN_GROUPS
+              value: {{ required "catalog.auth.adminGroups is required when auth mode is oidc" (join "," .Values.catalog.auth.adminGroups) | quote }}
+            {{- end }}
+            {{- with .Values.catalog.auth.allowedOrigins }}
+            - name: CATALOG_ALLOWED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: {{ .Values.catalog.basePath }}/healthz

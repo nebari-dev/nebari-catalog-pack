@@ -2,8 +2,11 @@
 #   helm install nebari-catalog-pack nebari/nebari-catalog-pack -f standalone-values.yaml
 #
 # The NebariApp is left disabled, so you reach the UI via port-forward or your
-# own Ingress. Installs still work as long as gitops.repoURL + a credential are
-# set; ArgoCD nudging is optional.
+# own Ingress. Committing installs needs gitops.repoURL + a credential and an
+# auth mode: there is no gateway login here, so set catalog.auth.mode to oidc
+# (with issuer + clientID for your identity provider) or, for a throwaway local
+# setup only, none. Without it, installs are refused and previews still work.
+# ArgoCD nudging is optional.
 
 nebariapp:
   enabled: false
@@ -20,6 +23,8 @@ catalog:
     tokenSecret:
       name: gitops-token
       key: token
+  auth:
+    mode: ""            # oidc | none; see chart/values.yaml
   argocd:
     # Disable if the catalog can't reach an in-cluster ArgoCD; commits still land.
     enabled: false

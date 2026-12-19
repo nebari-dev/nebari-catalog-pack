@@ -86,7 +86,9 @@ catalog:
 
   # Conventions stamped into generated Application manifests.
   install:
-    project: "foundational"
+    # Argo CD AppProject for installed packs. NIC provides "nebari-apps" for
+    # software packs; "foundational" is reserved for NIC's own components.
+    project: "nebari-apps"
     namespace: "nebari-system"
     syncWave: "7"
     partOf: "nebari-packs"
@@ -97,6 +99,37 @@ catalog:
     # Prefer the OCI registry source over git when a version is available.
     preferOCI: true
 
+  # Who may install packs (POST /api/install). Read-only routes are not
+  # checked by the app; on a Nebari platform the gateway already requires a
+  # Keycloak login in nebariapp.auth.groups for every route except /healthz.
+  auth:
+    # oidc: verify the Keycloak access token the gateway forwards
+    #   (nebariapp.auth.forwardAccessToken) and require an adminGroups member.
+    # none: no checks. Local development only.
+    # "" (default): oidc when nebariapp.enabled and nebariapp.auth.enabled;
+    #   otherwise installs that would commit are refused and only previews work.
+    mode: ""
+    # Token issuer (the iss claim), e.g. https://keycloak.<domain>/realms/nebari.
+    # Empty: read from the "issuer-url" key of the OIDC client Secret the
+    # nebari-operator creates for the NebariApp (needs KEYCLOAK_EXTERNAL_URL on
+    # the operator, which NIC sets).
+    issuer: ""
+    # OIDC client ID the token must be issued for (azp, or listed in aud).
+    # Empty: read from the "client-id" key of the same Secret.
+    clientID: ""
+    # Secret holding issuer-url/client-id. Empty: nebariapp.auth.clientSecretRef,
+    # else "<fullname>-oidc-client" (the operator's default name).
+    clientSecretName: ""
+    # Realm signing keys. Defaults to the in-cluster Keycloak service that the
+    # nebari-operator also uses; adjust for a non-default realm or service.
+    jwksURL: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
+    # Keycloak groups allowed to install. A bare name means the top-level group
+    # ("admin" is "/admin"); use full paths for subgroups.
+    adminGroups: ["admin"]
+    # Extra origins (scheme://host[:port]) allowed to POST cross-origin.
+    # Same-origin requests from the catalog's own UI are always allowed.
+    allowedOrigins: []
+
 serviceAccount:
   create: true
   name: ""
@@ -104,8 +137,29 @@ serviceAccount:
 
 rbac:
   # Create a Role/RoleBinding in the ArgoCD namespace granting the catalog
-  # permission to refresh the root app and read child Application status.
+  # permission to read Application status and to patch only the root app
+  # (catalog.argocd.rootApp) to request a refresh.
   create: true
+
+# ---------------------------------------------------------------------------
+# Ingress NetworkPolicy. Rendered only when nebariapp.enabled, because then the
+# gateway is the only expected client. It admits the gateway's Envoy proxies
+# and the landing page's health prober, and nothing else. NetworkPolicies are
+# enforced only when the cluster's CNI supports them.
+# ---------------------------------------------------------------------------
+networkPolicy:
+  enabled: true
+  # Namespace the Envoy Gateway proxy pods run in.
+  gatewayNamespace: envoy-gateway-system
+  # nebari-landing probes nebariapp.landingPage.healthCheck.path on the
+  # Service directly, bypassing the gateway.
+  landingPage:
+    enabled: true
+    namespace: nebari-system
+    podLabels:
+      app.kubernetes.io/name: nebari-landing
+  # Extra NetworkPolicyPeer entries to admit, e.g. a monitoring namespace.
+  extraFrom: []
 
 # ---------------------------------------------------------------------------
 # NebariApp integration. Gated so the chart installs standalone (disabled) and
@@ -125,6 +179,11 @@ nebariapp:
     scopes: ["openid", "profile", "email"]
     # Restrict to administrators — this tool can install software cluster-wide.
     groups: ["admin"]
+    # Forward the user's access token as "Authorization: Bearer" so the catalog
+    # can verify it and check catalog.auth.adminGroups itself.
+    # forwardAccessToken requires enforceAtGateway.
+    enforceAtGateway: true
+    forwardAccessToken: true
   gateway: public
   landingPage:
     enabled: true
