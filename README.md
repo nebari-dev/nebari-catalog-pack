@@ -128,6 +128,10 @@ helm install nebari-catalog-pack ./chart -n nebari-system --create-namespace -f 
 that can push to the GitOps repo. Without a `gitops.repoURL` the catalog still deploys, but installs are
 disabled (read-only gallery).
 
+Without the `NebariApp` there is no gateway login, so the catalog refuses to commit installs until you set
+`catalog.auth.mode`: `oidc` with `catalog.auth.issuer` and `catalog.auth.clientID` pointing at your identity
+provider, or `none` for a throwaway local setup. Previews work either way. See [Authentication](#authentication).
+
 ## Configuration
 
 Every value maps to a `CATALOG_*` environment variable (see [`internal/config`](internal/config/config.go)).
@@ -143,11 +147,36 @@ Full list in [`chart/values.yaml`](chart/values.yaml).
 | `catalog.gitops.sshKeySecret.name` | `""` | Secret holding an SSH key (alternative to PAT) |
 | `catalog.install.preferOCI` | `true` | source generated Apps from OCI vs git |
 | `catalog.install.domain` | `""` | base domain for installed packs' hostnames |
+| `catalog.install.project` | `nebari-apps` | Argo CD project of generated Applications |
 | `catalog.argocd.rootApp` | `nebari-root` | app-of-apps to nudge after a commit |
 | `catalog.dryRun` | `false` | preview manifests without committing |
+| `catalog.auth.mode` | `""` | `oidc`, `none`, or derived (see below) |
+| `catalog.auth.adminGroups` | `["admin"]` | Keycloak groups allowed to install |
+| `networkPolicy.enabled` | `true` | ingress policy, rendered only with the `NebariApp` |
 
-The catalog can install software cluster-wide, so the chart defaults `nebariapp.auth.enabled=true` restricted
-to the `admin` group.
+## Authentication
+
+The catalog can install software cluster-wide, so it checks callers itself instead of relying only on the
+gateway. `POST /api/install` is the only route that changes anything, and it:
+
+- requires `Content-Type: application/json` and refuses cross-origin browser requests (Go's
+  `http.CrossOriginProtection`; add origins with `catalog.auth.allowedOrigins`);
+- in `oidc` mode, requires an `Authorization: Bearer` Keycloak access token. The catalog checks its signature
+  against the realm JWKS (`catalog.auth.jwksURL`), its issuer, that it was issued for the catalog's client
+  (`azp`, or the client ID in `aud`), its expiry, and that the `groups` claim contains one of
+  `catalog.auth.adminGroups`;
+- validates the request: the pack must be in the catalog, the version one of its published versions, the
+  namespace a DNS-1123 label, the sync wave an integer, and values a YAML mapping.
+
+With `nebariapp.enabled` and `nebariapp.auth.enabled` (the Nebari install), the mode defaults to `oidc`: the
+chart sets `nebariapp.auth.forwardAccessToken: true` so the gateway forwards the logged-in user's token, and
+reads the issuer and client ID from the OIDC client Secret the nebari-operator creates. Without a gateway the
+mode defaults to empty, which refuses commits and allows previews. `none` turns the checks off and is meant
+for local development only.
+
+The read-only routes (`/api/packs`, `/api/values`, `/api/gitops`, the UI) do not check the caller. On a Nebari
+platform they are only reachable through the gateway, which already requires a login in
+`nebariapp.auth.groups`, and the `NetworkPolicy` admits only the gateway and the landing page's health prober.
 
 ## RBAC
 
@@ -155,7 +184,8 @@ The chart creates a `Role`/`RoleBinding` in the ArgoCD namespace granting the ca
 
 | Resource | Verbs | Purpose |
 | --- | --- | --- |
-| `applications.argoproj.io` | `get`, `list`, `watch`, `patch` | nudge the root app to reconcile and poll installed app health |
+| `applications.argoproj.io` | `get`, `list`, `watch` | poll installed app health |
+| `applications.argoproj.io` named `catalog.argocd.rootApp` | `patch` | nudge the root app to reconcile |
 
 Git credentials are supplied via a referenced `Secret` and read from the environment at start — never written
 into the GitOps repo. The container runs non-root with a read-only root filesystem.

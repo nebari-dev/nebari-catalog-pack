@@ -72,10 +72,13 @@ sequenceDiagram
    `oci://quay.io/nebari/charts/<name>`; otherwise it falls back to the git
    source `github.com/nebari-dev/<name>.git`.
 2. **Render** an `Application` matching the established `nebari-packs`
-   convention: `project: foundational`, label `part-of: nebari-packs`,
+   convention: `project: nebari-apps`, label `part-of: nebari-packs`,
    sync-wave `7`, destination namespace `nebari-system` opted in via
    `nebari.dev/managed=true`, and a Helm `values` block carrying the
-   `nebariapp` + `landingPage` contract.
+   `nebariapp` + `landingPage` contract. The Application is built as a typed
+   value and marshalled with `sigs.k8s.io/yaml`; request fields are validated
+   first (published version, DNS-1123 namespace, integer sync wave, values as
+   a YAML mapping).
 3. **Commit** `apps/<name>.yaml` into the GitOps repo (go-git: clone → write →
    commit → push). The file stem equals the Application name, which is how the
    app-of-apps' directory-recursing source discovers it. A path-traversal guard
@@ -95,12 +98,17 @@ deliberately not used for installs.)
 ## Security posture
 
 The catalog can install software cluster-wide, so the chart defaults to
-`nebariapp.auth.enabled=true` restricted to the `admin` group. The container
-runs as non-root with a read-only root filesystem (git clones go to an
-`emptyDir` mounted at `/tmp`). Git credentials are supplied via a referenced
-Secret and read from the environment at start — never written into the GitOps
-repo. RBAC grants only `get/list/watch/patch` on Applications in the ArgoCD
-namespace.
+`nebariapp.auth.enabled=true` restricted to the `admin` group, and the app
+checks the caller of `POST /api/install` itself: a JSON body, no cross-origin
+browser requests, and in `oidc` mode a Keycloak access token forwarded by the
+gateway, verified against the realm JWKS and required to carry an admin group
+(see the README's Authentication section). With the `NebariApp` enabled, a
+`NetworkPolicy` admits only the gateway and the landing page's health prober.
+The container runs as non-root with a read-only root filesystem (git clones go
+to an `emptyDir` mounted at `/tmp`). Git credentials are supplied via a
+referenced Secret and read from the environment at start — never written into
+the GitOps repo. RBAC grants `get/list/watch` on Applications in the ArgoCD
+namespace, and `patch` on the root app only.
 
 ## Configuration
 
@@ -115,6 +123,8 @@ maps `values.yaml` → `CATALOG_*` env vars. Key knobs:
 | ArgoCD | `CATALOG_ARGOCD_{ENABLED,NAMESPACE,ROOT_APP}` / `catalog.argocd.*` |
 | Source preference | `CATALOG_PREFER_OCI` / `catalog.install.preferOCI` |
 | Safety | `CATALOG_DRY_RUN` / `catalog.dryRun` |
+| Caller checks | `CATALOG_AUTH_{MODE,ISSUER,JWKS_URL,CLIENT_ID,ADMIN_GROUPS}`, `CATALOG_ALLOWED_ORIGINS` / `catalog.auth.*` |
+| Generated Application project | `CATALOG_APP_PROJECT` / `catalog.install.project` (default `nebari-apps`) |
 
 When `CATALOG_GITOPS_REPO_URL` is empty the service runs **read-only** — the
 gallery renders but install is disabled.
