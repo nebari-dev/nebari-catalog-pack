@@ -19,7 +19,7 @@ metadata:
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:
-  project: foundational
+  project: nebari-apps
   source:
     repoURL: quay.io/nebari/charts
     chart: nebari-catalog-pack

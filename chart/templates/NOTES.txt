@@ -12,6 +12,16 @@ Install capability:
   WARNING: no git credential Secret configured. Set catalog.gitops.tokenSecret
            or catalog.gitops.sshKeySecret, or pushes will fail for remote repos.
   {{- end }}
+  {{- $authMode := include "nebari-catalog-pack.authMode" . }}
+  {{- if eq $authMode "oidc" }}
+  Installs require a Keycloak token in one of: {{ join ", " .Values.catalog.auth.adminGroups }}
+  {{- else if eq $authMode "none" }}
+  WARNING: catalog.auth.mode=none. Installs are not authenticated; use this
+           only for local development.
+  {{- else if not .Values.catalog.dryRun }}
+  NOTE: no auth mode configured, so installs are refused and only previews
+        work. Set catalog.auth.mode (oidc, or none for local development).
+  {{- end }}
 {{- else }}
   READ-ONLY -> browsing only. Set catalog.gitops.repoURL (and a credential
   Secret) to enable installing packs into your GitOps repository.

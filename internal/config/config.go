@@ -35,6 +35,9 @@ type Config struct {
 	// Conventions baked into generated Application manifests
 	Install InstallConfig
 
+	// Caller checks on the mutating API routes
+	Auth AuthConfig
+
 	// DryRun renders and previews the Application manifest but never commits.
 	DryRun bool
 
@@ -95,10 +98,45 @@ type ArgoCDConfig struct {
 	RootApp string
 }
 
+// AuthMode selects how callers of the mutating API routes are checked.
+type AuthMode string
+
+const (
+	// AuthModeUnset is the default: no identity provider is configured, so
+	// requests that would commit to the GitOps repo are refused. Previews
+	// (dry-run renders) still work.
+	AuthModeUnset AuthMode = ""
+	// AuthModeOIDC verifies the Keycloak access token the gateway forwards as
+	// "Authorization: Bearer" and requires an admin group.
+	AuthModeOIDC AuthMode = "oidc"
+	// AuthModeNone performs no caller checks. For local development and CI
+	// only.
+	AuthModeNone AuthMode = "none"
+)
+
+// AuthConfig controls who may use the mutating API routes.
+type AuthConfig struct {
+	// Mode is oidc, none, or empty (commits refused). CATALOG_AUTH_MODE.
+	Mode AuthMode
+	// Issuer must equal the token's iss claim. CATALOG_AUTH_ISSUER.
+	Issuer string
+	// JWKSURL is where the realm signing keys are fetched. CATALOG_AUTH_JWKS_URL.
+	JWKSURL string
+	// ClientID is the catalog's OIDC client; tokens must carry it in azp or aud.
+	// CATALOG_AUTH_CLIENT_ID.
+	ClientID string
+	// AdminGroups are Keycloak group paths allowed to install, comma-separated
+	// in CATALOG_AUTH_ADMIN_GROUPS. Default: admin (the top-level /admin group).
+	AdminGroups []string
+	// AllowedOrigins are extra origins (scheme://host[:port]) trusted for
+	// cross-origin POSTs, comma-separated in CATALOG_ALLOWED_ORIGINS. Same-origin
+	// requests are always allowed.
+	AllowedOrigins []string
+}
+
 // InstallConfig holds conventions stamped into generated Application manifests.
-// Defaults match the established nebari-packs pattern observed in nic-deploy.
 type InstallConfig struct {
-	Project     string // spec.project. Default: foundational
+	Project     string // spec.project. Default: nebari-apps
 	Namespace   string // spec.destination.namespace. Default: nebari-system
 	SyncWave    string // sync-wave annotation. Default: "7"
 	ManagedBy   string // managed-by label. Default: nebari-catalog-pack
@@ -138,7 +176,7 @@ func Load() (*Config, error) {
 			RootApp:   env("CATALOG_ARGOCD_ROOT_APP", "nebari-root"),
 		},
 		Install: InstallConfig{
-			Project:     env("CATALOG_APP_PROJECT", "foundational"),
+			Project:     env("CATALOG_APP_PROJECT", "nebari-apps"),
 			Namespace:   env("CATALOG_APP_NAMESPACE", "nebari-system"),
 			SyncWave:    env("CATALOG_APP_SYNC_WAVE", "7"),
 			ManagedBy:   env("CATALOG_APP_MANAGED_BY", "nebari-catalog-pack"),
@@ -147,6 +185,18 @@ func Load() (*Config, error) {
 			GitTemplate: env("CATALOG_PACK_GIT_TEMPLATE", "https://github.com/nebari-dev/%s.git"),
 			PreferOCI:   boolEnv("CATALOG_PREFER_OCI", true),
 		},
+		Auth: AuthConfig{
+			Mode:           AuthMode(strings.ToLower(strings.TrimSpace(env("CATALOG_AUTH_MODE", "")))),
+			Issuer:         strings.TrimSpace(env("CATALOG_AUTH_ISSUER", "")),
+			JWKSURL:        strings.TrimSpace(env("CATALOG_AUTH_JWKS_URL", "")),
+			ClientID:       strings.TrimSpace(env("CATALOG_AUTH_CLIENT_ID", "")),
+			AdminGroups:    listEnv("CATALOG_AUTH_ADMIN_GROUPS", "admin"),
+			AllowedOrigins: listEnv("CATALOG_ALLOWED_ORIGINS", ""),
+		},
+	}
+
+	if err := c.Auth.validate(); err != nil {
+		return nil, err
 	}
 
 	// Git token is read from a named env var (default CATALOG_GIT_TOKEN) so the
@@ -165,6 +215,33 @@ func Load() (*Config, error) {
 	}
 
 	return c, nil
+}
+
+func (a AuthConfig) validate() error {
+	switch a.Mode {
+	case AuthModeUnset, AuthModeNone:
+		return nil
+	case AuthModeOIDC:
+		var missing []string
+		if a.Issuer == "" {
+			missing = append(missing, "CATALOG_AUTH_ISSUER")
+		}
+		if a.JWKSURL == "" {
+			missing = append(missing, "CATALOG_AUTH_JWKS_URL")
+		}
+		if a.ClientID == "" {
+			missing = append(missing, "CATALOG_AUTH_CLIENT_ID")
+		}
+		if len(a.AdminGroups) == 0 {
+			missing = append(missing, "CATALOG_AUTH_ADMIN_GROUPS")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("config: CATALOG_AUTH_MODE=oidc requires %s", strings.Join(missing, ", "))
+		}
+		return nil
+	default:
+		return fmt.Errorf("config: CATALOG_AUTH_MODE must be oidc, none or empty, got %q", a.Mode)
+	}
 }
 
 // AppsDir returns the directory (relative to repo root) Applications live in.
@@ -192,6 +269,17 @@ func boolEnv(key string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// listEnv splits a comma-separated variable, dropping empty entries.
+func listEnv(key, def string) []string {
+	var out []string
+	for _, v := range strings.Split(env(key, def), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // hostOf extracts the host from a URL like https://quay.io/v2 -> quay.io.

@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `POST /api/install` checks its caller: a JSON body, no cross-origin browser
+  requests, and (in `oidc` mode, the default with an auth-enabled `NebariApp`)
+  a Keycloak access token forwarded by the gateway, verified against the realm
+  JWKS and required to carry a `catalog.auth.adminGroups` group. Without an
+  auth mode, commits are refused and previews still work.
+- Install requests are validated (published version, DNS-1123 namespace,
+  integer sync wave, values as a YAML mapping) and the Application is built as
+  a typed object marshalled with `sigs.k8s.io/yaml` instead of a text template.
+- Generated Applications default to the `nebari-apps` project.
+- The Argo CD Role grants `patch` only on the root app.
+- New ingress `NetworkPolicy`, rendered with the `NebariApp`, admitting the
+  gateway and the landing page's health prober.
+
 ### Added
 
 - Initial release of `nebari-catalog-pack`.

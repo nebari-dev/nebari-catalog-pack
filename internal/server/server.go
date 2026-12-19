@@ -1,10 +1,18 @@
 // Package server exposes the catalog as a JSON API and serves the embedded
 // React single-page app. The SPA (web/dist) talks to /api/* for the pack list,
 // installs, and GitOps/ArgoCD context.
+//
+// POST /api/install is the only route that changes cluster state. It requires
+// a JSON body, refuses cross-origin browser requests and, in oidc mode, an
+// admin bearer token (see middleware.go). The read-only routes do not check the
+// caller themselves: on a Nebari platform they are reached through the gateway,
+// which already requires a Keycloak login in the configured groups.
 package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -24,7 +32,10 @@ type Server struct {
 	enricher *registry.Enricher
 	inst     *installer.Installer
 	argo     *argocd.Client // nil when ArgoCD disabled/unreachable
+	authn    Authenticator  // nil unless cfg.Auth.Mode is oidc
 	log      *slog.Logger
+
+	crossOrigin *http.CrossOriginProtection
 
 	cacheTTL time.Duration
 	mu       sync.Mutex
@@ -38,17 +49,27 @@ type Server struct {
 	instCachedAt time.Time
 }
 
-// New builds a Server. argo may be nil (no in-cluster ArgoCD).
-func New(cfg *config.Config, reg *registry.Client, enricher *registry.Enricher, inst *installer.Installer, argo *argocd.Client, log *slog.Logger) *Server {
-	return &Server{
-		cfg:      cfg,
-		reg:      reg,
-		enricher: enricher,
-		inst:     inst,
-		argo:     argo,
-		log:      log,
-		cacheTTL: 60 * time.Second,
+// New builds a Server. argo may be nil (no in-cluster ArgoCD). authn verifies
+// callers of mutating routes and must be set when cfg.Auth.Mode is oidc.
+func New(cfg *config.Config, reg *registry.Client, enricher *registry.Enricher, inst *installer.Installer, argo *argocd.Client, authn Authenticator, log *slog.Logger) (*Server, error) {
+	if cfg.Auth.Mode == config.AuthModeOIDC && authn == nil {
+		return nil, errors.New("server: oidc auth mode needs an authenticator")
 	}
+	co, err := newCrossOriginProtection(cfg.Auth.AllowedOrigins)
+	if err != nil {
+		return nil, fmt.Errorf("server: allowed origins: %w", err)
+	}
+	return &Server{
+		cfg:         cfg,
+		reg:         reg,
+		enricher:    enricher,
+		inst:        inst,
+		argo:        argo,
+		authn:       authn,
+		log:         log,
+		crossOrigin: co,
+		cacheTTL:    60 * time.Second,
+	}, nil
 }
 
 // Handler returns the configured HTTP handler.
@@ -62,7 +83,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc(base+"/api/packs", s.handleAPIPacks)
 	mux.HandleFunc(base+"/api/values", s.handleAPIValues)
-	mux.HandleFunc(base+"/api/install", s.handleAPIInstall)
+	mux.Handle(base+"/api/install", s.mutating(s.handleAPIInstall))
 	mux.HandleFunc(base+"/api/gitops", s.handleAPIGitops)
 	mux.Handle(base+"/", s.spaHandler())
 	return mux
